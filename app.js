@@ -1,273 +1,693 @@
-(() => {
-  "use strict";
-  const $ = (id) => document.getElementById(id);
-  const audio = $("audio");
-  const state = {
-    current: null, queue: [], queueIndex: -1, localTracks: [], recent: [],
-    favorites: load("aalxyz_favorites", []), playlists: load("aalxyz_playlists", []),
-    theme: load("aalxyz_theme", "system"), repeat: false, shuffle: false,
-    libraryFilter: "all", objectUrls: new Map()
-  };
 
-  function load(key, fallback) {
-    try { const value = JSON.parse(localStorage.getItem(key)); return value ?? fallback; }
-    catch (_) { return fallback; }
+document.addEventListener("DOMContentLoaded", () => {
+  // =====================================
+  // AALXYZ MUSIC
+  // Cloudflare Pages API
+  // =====================================
+
+  const $ = (id) => document.getElementById(id);
+
+  const form = $("searchForm");
+  const input = $("searchInput");
+  const results = $("searchResults");
+  const status = $("searchStatus");
+  const suggestions = $("artistSuggestions");
+
+  const artists = [
+    "Alan Walker",
+    "Justin Bieber",
+    "The Weeknd",
+    "Taylor Swift",
+    "Ed Sheeran",
+    "Billie Eilish",
+    "Maroon 5",
+    "Imagine Dragons",
+    "Bruno Mars",
+    "Ariana Grande",
+    "Dua Lipa",
+    "Coldplay",
+    "Avicii",
+    "One Direction",
+    "Rihanna",
+    "Sia",
+    "Eminem",
+    "Post Malone",
+    "Lana Del Rey",
+    "BLACKPINK",
+    "BTS"
+  ];
+
+  let currentTrack = null;
+  let searchResults = [];
+  let queue = [];
+  let favorites = [];
+  let recent = [];
+
+  // =====================================
+  // ELEMENTS
+  // =====================================
+
+  const audio = $("audio");
+  const playerContainer = $("youtubePlayerContainer");
+
+  // =====================================
+  // SEARCH ARTIST SUGGESTIONS
+  // =====================================
+
+  function showSuggestions(value) {
+    if (!suggestions) return;
+
+    const query = value.trim().toLowerCase();
+
+    if (!query) {
+      suggestions.innerHTML = "";
+      return;
+    }
+
+    const matches = artists
+      .filter(name => name.toLowerCase().includes(query))
+      .slice(0, 6);
+
+    suggestions.innerHTML = "";
+
+    matches.forEach(name => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "suggestion-item";
+      button.textContent = "♫ " + name;
+
+      button.addEventListener("click", () => {
+        if (input) input.value = name;
+        suggestions.innerHTML = "";
+        searchMusic(name);
+      });
+
+      suggestions.appendChild(button);
+    });
   }
-  function save(key, value) {
-    try { localStorage.setItem(key, JSON.stringify(value)); }
-    catch (err) { console.warn("Penyimpanan lokal tidak tersedia:", err); }
+
+  input?.addEventListener("input", () => {
+    showSuggestions(input.value);
+  });
+
+  // =====================================
+  // YOUTUBE SEARCH API
+  // =====================================
+
+  async function searchMusic(query) {
+    query = query.trim();
+
+    if (!query) {
+      if (status) status.textContent = "Masukkan nama lagu atau artis.";
+      return;
+    }
+
+    if (suggestions) suggestions.innerHTML = "";
+    if (input) input.value = query;
+
+    if (status) status.textContent = "Sedang mencari musik...";
+    if (results) results.innerHTML = "";
+
+    const searchButton = form?.querySelector("button[type='submit']");
+    if (searchButton) searchButton.disabled = true;
+
+    try {
+      const response = await fetch(
+        `/api/youtube-search?q=${encodeURIComponent(query)}`
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || "Pencarian gagal.");
+      }
+
+      searchResults = data.results || [];
+
+      if (!searchResults.length) {
+        if (status) status.textContent = "Musik tidak ditemukan.";
+        return;
+      }
+
+      if (status) {
+        status.textContent = `${searchResults.length} hasil ditemukan.`;
+      }
+
+      renderResults(searchResults);
+
+    } catch (error) {
+      console.error("Search error:", error);
+
+      if (status) {
+        status.textContent = error.message ||
+          "Tidak dapat terhubung ke server.";
+      }
+
+    } finally {
+      if (searchButton) searchButton.disabled = false;
+    }
   }
-  function safeText(value) { return String(value ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c])); }
-  function formatTime(seconds) {
-    if (!Number.isFinite(seconds)) return "0:00";
-    const m = Math.floor(seconds / 60), s = Math.floor(seconds % 60);
-    return `${m}:${String(s).padStart(2, "0")}`;
+
+  // =====================================
+  // RENDER SEARCH RESULTS
+  // =====================================
+
+  function renderResults(items) {
+    if (!results) return;
+
+    results.innerHTML = "";
+
+    items.forEach(track => {
+      const row = document.createElement("div");
+      row.className = "track-row";
+
+      const cover = document.createElement("img");
+      cover.className = "track-cover";
+      cover.src = track.thumbnail || "";
+      cover.alt = "Cover musik";
+      cover.loading = "lazy";
+
+      const info = document.createElement("div");
+      info.className = "track-info";
+
+      const title = document.createElement("b");
+      title.textContent = track.title;
+
+      const channel = document.createElement("small");
+      channel.textContent = track.channel;
+
+      info.append(title, channel);
+
+      const play = document.createElement("button");
+      play.className = "track-action";
+      play.type = "button";
+      play.textContent = "▶";
+      play.setAttribute("aria-label", "Putar musik");
+
+      play.addEventListener("click", () => playTrack(track));
+
+      row.addEventListener("click", (event) => {
+        if (event.target !== play) playTrack(track);
+      });
+
+      row.append(cover, info, play);
+      results.appendChild(row);
+    });
   }
-  function trackId(track) { return track.id || `${track.source}:${track.title}:${track.artist}`; }
-  function isFavorite(track) { return state.favorites.some(x => x.id === trackId(track)); }
-  function persistFavorites() { save("aalxyz_favorites", state.favorites); }
-  function setTheme(mode) {
-    state.theme = mode;
-    const dark = mode === "dark" || (mode === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
-    document.body.classList.toggle("dark", dark);
-    $("themeBtn").textContent = dark ? "☼" : "◐";
-    document.querySelector('meta[name="theme-color"]').content = dark ? "#101013" : "#f7f7f8";
-    save("aalxyz_theme", mode);
+
+  // =====================================
+  // PLAY YOUTUBE VIDEO
+  // =====================================
+
+  function playTrack(track) {
+    if (!track?.id) return;
+
+    currentTrack = track;
+
+    if (!queue.some(item => item.id === track.id)) {
+      queue.push(track);
+    }
+
+    recent = [
+      track,
+      ...recent.filter(item => item.id !== track.id)
+    ].slice(0, 10);
+
+    updatePlayer();
+
+    if (playerContainer) {
+      playerContainer.innerHTML = "";
+
+      const iframe = document.createElement("iframe");
+
+      iframe.src =
+        `https://www.youtube-nocookie.com/embed/${encodeURIComponent(track.id)}?autoplay=1&rel=0`;
+
+      iframe.title = track.title || "YouTube music player";
+      iframe.allow =
+        "autoplay; encrypted-media; picture-in-picture";
+      iframe.allowFullscreen = true;
+      iframe.referrerPolicy = "strict-origin-when-cross-origin";
+
+      iframe.style.width = "100%";
+      iframe.style.aspectRatio = "16 / 9";
+      iframe.style.border = "0";
+      iframe.style.borderRadius = "14px";
+
+      playerContainer.appendChild(iframe);
+    }
+
+    if (audio) {
+      audio.pause();
+    }
+
+    const overlay = $("playerOverlay");
+    if (overlay) overlay.classList.add("open");
+
+    renderQueue();
+    renderRecent();
   }
-  function showPage(page) {
-    document.querySelectorAll(".page").forEach(p => p.classList.toggle("active", p.id === `page-${page}`));
-    document.querySelectorAll(".nav-item").forEach(b => b.classList.toggle("active", b.dataset.page === page));
-    if (page === "library") renderLibrary();
-    if (page === "local") renderLocal();
-    if (page === "playlists") renderPlaylists();
+
+  // =====================================
+  // UPDATE PLAYER DISPLAY
+  // =====================================
+
+  function updatePlayer() {
+    if (!currentTrack) return;
+
+    const title = currentTrack.title || "Unknown";
+    const channel = currentTrack.channel || "Unknown artist";
+
+    setText("miniTitle", title);
+    setText("miniArtist", channel);
+    setText("nowTitle", title);
+    setText("nowArtist", channel);
+
+    const cover = currentTrack.thumbnail;
+
+    if (cover) {
+      const miniCover = $("miniCover");
+      const largeCover = $("largeCover");
+
+      if (miniCover) {
+        miniCover.style.backgroundImage = `url("${cover}")`;
+        miniCover.style.backgroundSize = "cover";
+      }
+
+      if (largeCover) {
+        largeCover.style.backgroundImage = `url("${cover}")`;
+        largeCover.style.backgroundSize = "cover";
+      }
+    }
+
+    $("miniPlayer")?.classList.remove("hidden");
+    setText("sourceLabel", "YOUTUBE");
+  }
+
+  function setText(id, value) {
+    const element = $(id);
+    if (element) element.textContent = value;
+  }
+
+  // =====================================
+  // QUEUE
+  // =====================================
+
+  function renderQueue() {
+    const list = $("queueList");
+    if (!list) return;
+
+    list.innerHTML = "";
+
+    queue.forEach(track => {
+      const item = document.createElement("div");
+      item.className = "track-row";
+
+      const info = document.createElement("div");
+      info.className = "track-info";
+
+      const title = document.createElement("b");
+      title.textContent = track.title;
+
+      const channel = document.createElement("small");
+      channel.textContent = track.channel;
+
+      info.append(title, channel);
+
+      const button = document.createElement("button");
+      button.className = "track-action";
+      button.textContent = "▶";
+      button.addEventListener("click", () => playTrack(track));
+
+      item.append(info, button);
+      list.appendChild(item);
+    });
+
+    setText("queueCount", String(queue.length));
+  }
+
+  $("clearQueue")?.addEventListener("click", () => {
+    queue = [];
+    renderQueue();
+  });
+
+  // =====================================
+  // RECENTLY PLAYED
+  // =====================================
+
+  function renderRecent() {
+    const list = $("recentList");
+    if (!list) return;
+
+    list.innerHTML = "";
+
+    recent.forEach(track => {
+      const item = document.createElement("div");
+      item.className = "track-row";
+
+      const info = document.createElement("div");
+      info.className = "track-info";
+
+      const title = document.createElement("b");
+      title.textContent = track.title;
+
+      const channel = document.createElement("small");
+      channel.textContent = track.channel;
+
+      info.append(title, channel);
+
+      item.append(info);
+      item.addEventListener("click", () => playTrack(track));
+
+      list.appendChild(item);
+    });
+  }
+
+  // =====================================
+  // FAVORITES
+  // =====================================
+
+  try {
+    favorites = JSON.parse(
+      localStorage.getItem("aalxyz-favorites") || "[]"
+    );
+  } catch {
+    favorites = [];
+  }
+
+  function saveFavorites() {
+    localStorage.setItem(
+      "aalxyz-favorites",
+      JSON.stringify(favorites)
+    );
+  }
+
+  function updateFavoriteButton() {
+    const button = $("favoriteBtn");
+    if (!button || !currentTrack) return;
+
+    const exists = favorites.some(
+      item => item.id === currentTrack.id
+    );
+
+    button.textContent = exists ? "♥" : "♡";
+  }
+
+  $("favoriteBtn")?.addEventListener("click", () => {
+    if (!currentTrack) return;
+
+    const exists = favorites.some(
+      item => item.id === currentTrack.id
+    );
+
+    if (exists) {
+      favorites = favorites.filter(
+        item => item.id !== currentTrack.id
+      );
+    } else {
+      favorites.push(currentTrack);
+    }
+
+    saveFavorites();
+    updateFavoriteButton();
+  });
+
+  // =====================================
+  // NAVIGATION
+  // =====================================
+
+  function openPage(pageName) {
+    document.querySelectorAll(".page").forEach(page => {
+      page.classList.remove("active");
+    });
+
+    const page = $("page-" + pageName);
+    if (page) page.classList.add("active");
+
+    document.querySelectorAll("[data-page]").forEach(button => {
+      button.classList.toggle(
+        "active",
+        button.dataset.page === pageName
+      );
+    });
+
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
-  function coverMarkup(track, large=false) {
-    if (track.image) return `<img class="${large ? "" : "track-cover"}" src="${safeText(track.image)}" alt="" onerror="this.style.display='none'">`;
-    return `<div class="${large ? "cover-symbol" : "track-cover"}">AX</div>`;
+
+  document.querySelectorAll("[data-page]").forEach(button => {
+    button.addEventListener("click", () => {
+      openPage(button.dataset.page);
+    });
+  });
+
+  document.querySelectorAll("[data-go]").forEach(button => {
+    button.addEventListener("click", () => {
+      openPage(button.dataset.go);
+    });
+  });
+
+  // =====================================
+  // SEARCH FORM
+  // =====================================
+
+  form?.addEventListener("submit", event => {
+    event.preventDefault();
+    searchMusic(input?.value || "");
+  });
+
+  document.querySelectorAll("[data-query]").forEach(button => {
+    button.addEventListener("click", () => {
+      const query = button.dataset.query;
+      openPage("search");
+      searchMusic(query);
+    });
+  });
+
+  document.querySelectorAll("[data-artist]").forEach(button => {
+    button.addEventListener("click", () => {
+      const artist = button.dataset.artist;
+      openPage("search");
+      searchMusic(artist);
+    });
+  });
+
+  $("exploreBtn")?.addEventListener("click", () => {
+    openPage("search");
+  });
+
+  // =====================================
+  // DARK MODE
+  // =====================================
+
+  $("themeBtn")?.addEventListener("click", () => {
+    document.body.classList.toggle("dark");
+
+    localStorage.setItem(
+      "aalxyz-dark",
+      document.body.classList.contains("dark")
+    );
+  });
+
+  if (localStorage.getItem("aalxyz-dark") === "true") {
+    document.body.classList.add("dark");
   }
-  function renderTrackList(container, tracks, emptyMessage) {
-    if (!tracks.length) { container.className = "track-list empty-state"; container.textContent = emptyMessage; return; }
-    container.className = "track-list";
-    container.innerHTML = tracks.map((t, i) => `
-      <div class="track-row">
-        ${t.image ? `<img class="track-cover" src="${safeText(t.image)}" alt="" onerror="this.style.display='none'">` : `<div class="track-cover">♫</div>`}
-        <button class="track-info track-play" data-index="${i}" style="border:0;background:none;text-align:left;color:inherit;padding:0">
-          <b>${safeText(t.title)}</b><small>${safeText(t.artist || "Artis tidak diketahui")}${t.source === "local" ? " · Lokal" : ""}</small>
-        </button>
-        <button class="track-action track-fav" data-index="${i}" aria-label="Favorit">${isFavorite(t) ? "♥" : "♡"}</button>
-        <button class="track-action track-more" data-index="${i}" aria-label="Pilihan">•••</button>
-      </div>`).join("");
-    container.querySelectorAll(".track-play").forEach(btn => btn.addEventListener("click", () => playCollection(tracks, Number(btn.dataset.index))));
-    container.querySelectorAll(".track-fav").forEach(btn => btn.addEventListener("click", () => toggleFavorite(tracks[Number(btn.dataset.index)])));
-    container.querySelectorAll(".track-more").forEach(btn => btn.addEventListener("click", () => addToPlaylistPrompt(tracks[Number(btn.dataset.index)])));
+
+  // =====================================
+  // PLAYER CONTROLS
+  // =====================================
+
+  $("closePlayer")?.addEventListener("click", () => {
+    $("playerOverlay")?.classList.remove("open");
+  });
+
+  $("openPlayer")?.addEventListener("click", () => {
+    if (currentTrack) {
+      $("playerOverlay")?.classList.add("open");
+    }
+  });
+
+  $("miniPlay")?.addEventListener("click", () => {
+    $("playerOverlay")?.classList.toggle("open");
+  });
+
+  $("mainPlay")?.addEventListener("click", () => {
+    if (currentTrack) playTrack(currentTrack);
+  });
+
+  $("miniNext")?.addEventListener("click", nextTrack);
+  $("nextBtn")?.addEventListener("click", nextTrack);
+
+  $("miniPrev")?.addEventListener("click", previousTrack);
+  $("prevBtn")?.addEventListener("click", previousTrack);
+
+  function nextTrack() {
+    if (!currentTrack || queue.length < 2) return;
+
+    const index = queue.findIndex(
+      item => item.id === currentTrack.id
+    );
+
+    playTrack(queue[(index + 1) % queue.length]);
   }
-  function renderRecent() { renderTrackList($("recentList"), state.recent.slice(0, 4), "Belum ada lagu diputar. Pilih musik dari menu Cari atau Lokal."); }
-  function renderLibrary() {
-    let tracks = [];
-    if (state.libraryFilter === "favorites") tracks = state.favorites;
-    else if (state.libraryFilter === "recent") tracks = state.recent;
-    else tracks = [...state.favorites, ...state.recent.filter(t => !state.favorites.some(f => f.id === t.id))];
-    renderTrackList($("libraryList"), tracks, "Belum ada lagu di bagian ini. Putar musik atau tandai lagu sebagai favorit.");
+
+  function previousTrack() {
+    if (!currentTrack || queue.length < 2) return;
+
+    const index = queue.findIndex(
+      item => item.id === currentTrack.id
+    );
+
+    playTrack(
+      queue[(index - 1 + queue.length) % queue.length]
+    );
   }
-  function renderLocal() {
-    $("localCount").textContent = `${state.localTracks.length} lagu`;
-    renderTrackList($("localList"), state.localTracks, "Belum ada file yang dipilih.");
+
+  // =====================================
+  // PLAYLISTS
+  // =====================================
+
+  let playlists = [];
+
+  try {
+    playlists = JSON.parse(
+      localStorage.getItem("aalxyz-playlists") || "[]"
+    );
+  } catch {
+    playlists = [];
   }
+
   function renderPlaylists() {
-    const el = $("playlistList");
-    if (!state.playlists.length) { el.className = "playlist-grid empty-state"; el.textContent = "Playlist buatanmu akan muncul di sini."; return; }
-    el.className = "playlist-grid";
-    el.innerHTML = state.playlists.map((p,i) => `<article class="playlist-card"><div class="playlist-art">♫</div><b>${safeText(p.name)}</b><small>${p.tracks.length} lagu</small><button data-open="${i}">Lihat playlist</button> <button data-delete="${i}">Hapus</button></article>`).join("");
-    el.querySelectorAll("[data-open]").forEach(b => b.addEventListener("click", () => {
-      const p = state.playlists[Number(b.dataset.open)];
-      renderTrackList($("libraryList"), p.tracks, "Playlist ini belum memiliki lagu.");
-      showPage("library");
-    }));
-    el.querySelectorAll("[data-delete]").forEach(b => b.addEventListener("click", () => {
-      const i = Number(b.dataset.delete);
-      if (confirm(`Hapus playlist "${state.playlists[i].name}"?`)) { state.playlists.splice(i,1); save("aalxyz_playlists",state.playlists); renderPlaylists(); }
-    }));
-  }
-  function toggleFavorite(track) {
-    const id = trackId(track);
-    if (isFavorite(track)) state.favorites = state.favorites.filter(t => t.id !== id);
-    else state.favorites.unshift({ ...track, id });
-    persistFavorites(); renderLibrary(); renderRecent(); renderLocal(); updatePlayer();
-  }
-  function playCollection(tracks, index) {
-    state.queue = tracks.slice(); state.queueIndex = index;
-    playTrack(state.queue[state.queueIndex]);
-  }
-  function playTrack(track) {
-    if (!track) return;
-    state.current = track;
-    audio.pause();
-    audio.src = track.url;
-    audio.load();
-    audio.play().then(() => updatePlayButtons()).catch(err => {
-      updatePlayButtons();
-      if (err && err.name !== "AbortError") setStatus("Tekan tombol play untuk memulai audio, atau periksa koneksi dan sumber lagu.");
+    const list = $("playlistList");
+    if (!list) return;
+
+    list.innerHTML = "";
+
+    playlists.forEach((playlist, index) => {
+      const card = document.createElement("div");
+      card.className = "playlist-card";
+
+      const art = document.createElement("div");
+      art.className = "playlist-art";
+      art.textContent = "♫";
+
+      const name = document.createElement("b");
+      name.textContent = playlist.name;
+
+      const count = document.createElement("small");
+      count.textContent = `${playlist.tracks.length} musik`;
+
+      const button = document.createElement("button");
+      button.textContent = "Hapus";
+
+      button.addEventListener("click", () => {
+        playlists.splice(index, 1);
+        savePlaylists();
+        renderPlaylists();
+      });
+
+      card.append(art, name, count, button);
+      list.appendChild(card);
     });
-    state.recent = [track, ...state.recent.filter(t => trackId(t) !== trackId(track))].slice(0, 30);
-    save("aalxyz_recent", state.recent.map(t => t.source === "local" ? { ...t, url: "" } : t));
-    updatePlayer(); renderRecent();
-  }
-  function nextTrack(direction=1) {
-    if (!state.queue.length) return;
-    let next;
-    if (state.shuffle && state.queue.length > 1) {
-      do { next = Math.floor(Math.random() * state.queue.length); } while (next === state.queueIndex);
-    } else next = state.queueIndex + direction;
-    if (next < 0 || next >= state.queue.length) {
-      if (state.repeat) next = direction > 0 ? 0 : state.queue.length - 1;
-      else { if (direction > 0) audio.pause(); return; }
-    }
-    state.queueIndex = next; playTrack(state.queue[next]);
-  }
-  function updatePlayButtons() {
-    const playing = !audio.paused;
-    $("miniPlay").textContent = playing ? "Ⅱ" : "▶";
-    $("mainPlay").textContent = playing ? "Ⅱ" : "▶";
-  }
-  function updatePlayer() {
-    const t = state.current;
-    if (!t) return;
-    $("miniPlayer").classList.remove("hidden");
-    $("miniTitle").textContent = t.title;
-    $("miniArtist").textContent = t.artist || "Artis tidak diketahui";
-    $("miniCover").textContent = t.image ? "" : "AX";
-    if (t.image) $("miniCover").style.backgroundImage = `url("${t.image}")`;
-    else $("miniCover").style.backgroundImage = "";
-    $("nowTitle").textContent = t.title;
-    $("nowArtist").textContent = t.artist || "Artis tidak diketahui";
-    $("largeCover").style.backgroundImage = t.image ? `url("${t.image}")` : "";
-    $("largeCover").style.backgroundSize = "cover";
-    $("largeCover").style.backgroundPosition = "center";
-    $("largeCover").querySelector(".cover-symbol").style.display = t.image ? "none" : "block";
-    $("favoriteBtn").textContent = isFavorite(t) ? "♥" : "♡";
-    $("sourceLabel").textContent = t.source === "local" ? "LOCAL FILE" : "ONLINE STREAM";
-    updatePlayButtons();
-  }
-  function setStatus(message) { $("searchStatus").textContent = message; }
-  async function searchOnline(query) {
-    const clientId = "90db937a";
-    setStatus("Sedang mencari musik...");
-    $("searchResults").innerHTML = "";
-    try {
-      const endpoint = `https://api.jamendo.com/v3.0/tracks/?client_id=${encodeURIComponent(clientId)}&format=json&limit=25&search=${encodeURIComponent(query)}&audioformat=mp31&include=musicinfo`;
-      const response = await fetch(endpoint);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = await response.json();
-      const results = (data.results || []).filter(x => x.audio);
-      const tracks = results.map(x => ({
-        id: `jamendo-${x.id}`, title: x.name || "Untitled", artist: x.artist_name || "Unknown artist",
-        image: x.album_image || x.image || "", url: x.audio, source: "online", duration: Number(x.duration) || 0
-      }));
-      if (!tracks.length) { setStatus("Tidak ada hasil yang bisa diputar. Coba kata kunci lain."); return; }
-      setStatus(`${tracks.length} hasil ditemukan.`);
-      renderTrackList($("searchResults"), tracks, "Tidak ada hasil.");
-    } catch (err) {
-      console.error(err);
-      setStatus("Pencarian gagal. Periksa internet atau coba lagi nanti.");
-    }
-  }
-  function addToPlaylistPrompt(track) {
-    if (!state.playlists.length) { alert("Buat playlist terlebih dahulu di menu Playlist."); return; }
-    const names = state.playlists.map((p,i) => `${i+1}. ${p.name}`).join("\n");
-    const choice = prompt(`Tambahkan "${track.title}" ke playlist nomor berapa?\n${names}`);
-    const index = Number(choice) - 1;
-    if (!Number.isInteger(index) || !state.playlists[index]) return;
-    if (!state.playlists[index].tracks.some(t => trackId(t) === trackId(track))) state.playlists[index].tracks.push(track);
-    save("aalxyz_playlists", state.playlists); renderPlaylists(); alert("Lagu ditambahkan ke playlist.");
   }
 
-  // Navigation
-  document.querySelectorAll(".nav-item").forEach(b => b.addEventListener("click", () => showPage(b.dataset.page)));
-  document.querySelectorAll("[data-go]").forEach(b => b.addEventListener("click", () => showPage(b.dataset.go)));
-  $("exploreBtn").addEventListener("click", () => showPage("search"));
-  $("themeBtn").addEventListener("click", () => {
-    const darkNow = document.body.classList.contains("dark");
-    setTheme(darkNow ? "light" : "dark");
-  });
-  $("profileBtn").addEventListener("click", () => $("infoModal").classList.add("open"));
-  $("closeInfo").addEventListener("click", () => $("infoModal").classList.remove("open"));
-  $("infoOk").addEventListener("click", () => $("infoModal").classList.remove("open"));
-  $("infoModal").addEventListener("click", e => { if (e.target === $("infoModal")) $("infoModal").classList.remove("open"); });
+  function savePlaylists() {
+    localStorage.setItem(
+      "aalxyz-playlists",
+      JSON.stringify(playlists)
+    );
+  }
 
-  $("searchForm").addEventListener("submit", e => {
-    e.preventDefault();
-    const q = $("searchInput").value.trim();
-    if (!q) { setStatus("Masukkan judul lagu atau nama artis."); $("searchInput").focus(); return; }
-    searchOnline(q);
-  });
-  $("localFiles").addEventListener("change", e => {
-    const files = Array.from(e.target.files || []).filter(f => f.type.startsWith("audio/") || /\.(mp3|m4a|wav|ogg|aac|flac)$/i.test(f.name));
-    const added = files.map(file => {
-      const url = URL.createObjectURL(file);
-      const track = { id: `local-${file.name}-${file.size}-${file.lastModified}`, title: file.name.replace(/\.[^.]+$/, ""), artist: "File lokal", url, source: "local", image: "" };
-      state.objectUrls.set(track.id, url); return track;
-    });
-    state.localTracks = [...state.localTracks, ...added];
-    renderLocal();
-    if (added.length) showPage("local");
-    e.target.value = "";
-  });
-  document.querySelectorAll("[data-library]").forEach(b => b.addEventListener("click", () => {
-    state.libraryFilter = b.dataset.library;
-    document.querySelectorAll("[data-library]").forEach(x => x.classList.toggle("active", x === b));
-    renderLibrary();
-  }));
-  $("playlistForm").addEventListener("submit", e => {
-    e.preventDefault();
-    const name = $("playlistName").value.trim();
+  $("playlistForm")?.addEventListener("submit", event => {
+    event.preventDefault();
+
+    const name = $("playlistName")?.value.trim();
     if (!name) return;
-    state.playlists.unshift({ id: `pl-${Date.now()}`, name, tracks: [] });
-    save("aalxyz_playlists", state.playlists); $("playlistName").value = ""; renderPlaylists();
+
+    playlists.push({
+      name,
+      tracks: []
+    });
+
+    savePlaylists();
+    renderPlaylists();
+
+    $("playlistName").value = "";
   });
 
-  // Player controls
-  $("miniPlay").addEventListener("click", togglePlay);
-  $("mainPlay").addEventListener("click", togglePlay);
-  $("miniPrev").addEventListener("click", () => nextTrack(-1));
-  $("miniNext").addEventListener("click", () => nextTrack(1));
-  $("prevBtn").addEventListener("click", () => nextTrack(-1));
-  $("nextBtn").addEventListener("click", () => nextTrack(1));
-  $("openPlayer").addEventListener("click", openPlayer);
-  $("closePlayer").addEventListener("click", closePlayer);
-  $("playerOverlay").addEventListener("click", e => { if (e.target === $("playerOverlay")) closePlayer(); });
-  $("favoriteBtn").addEventListener("click", () => { if (state.current) toggleFavorite(state.current); });
-  $("playerMore").addEventListener("click", () => { if (state.current) alert(`${state.current.title}\n${state.current.artist}\nSumber: ${state.current.source === "local" ? "File lokal" : "Jamendo"}`); });
-  $("shuffleBtn").addEventListener("click", () => { state.shuffle = !state.shuffle; $("shuffleBtn").classList.toggle("selected", state.shuffle); });
-  $("repeatBtn").addEventListener("click", () => { state.repeat = !state.repeat; $("repeatBtn").classList.toggle("selected", state.repeat); });
-  $("seekBar").addEventListener("input", () => {
-    if (Number.isFinite(audio.duration) && audio.duration > 0) audio.currentTime = (Number($("seekBar").value) / 1000) * audio.duration;
-  });
-  audio.addEventListener("timeupdate", () => {
-    $("currentTime").textContent = formatTime(audio.currentTime);
-    $("duration").textContent = formatTime(audio.duration);
-    if (Number.isFinite(audio.duration) && audio.duration > 0 && document.activeElement !== $("seekBar"))
-      $("seekBar").value = String(Math.round(audio.currentTime / audio.duration * 1000));
-  });
-  audio.addEventListener("loadedmetadata", () => { $("duration").textContent = formatTime(audio.duration); });
-  audio.addEventListener("play", updatePlayButtons);
-  audio.addEventListener("pause", updatePlayButtons);
-  audio.addEventListener("ended", () => { if (state.repeat) { audio.currentTime = 0; audio.play().catch(()=>{}); } else nextTrack(1); });
-  audio.addEventListener("error", () => { if (state.current) alert("Lagu tidak dapat diputar. Coba lagu lain atau periksa koneksi internet."); });
+  // =====================================
+  // LIBRARY SEGMENTS
+  // =====================================
 
-  function togglePlay() {
-    if (!state.current) { alert("Pilih lagu dari Cari atau Musik lokal terlebih dahulu."); return; }
-    if (audio.paused) audio.play().catch(() => alert("Audio belum bisa diputar. Periksa sumber lagu atau koneksi internet."));
-    else audio.pause();
+  document.querySelectorAll("[data-library]").forEach(button => {
+    button.addEventListener("click", () => {
+      document.querySelectorAll("[data-library]").forEach(item => {
+        item.classList.remove("active");
+      });
+
+      button.classList.add("active");
+
+      const type = button.dataset.library;
+
+      if (type === "favorites") {
+        const list = $("libraryList");
+        if (!list) return;
+
+        list.innerHTML = "";
+
+        favorites.forEach(track => {
+          const item = document.createElement("div");
+          item.className = "track-row";
+
+          const info = document.createElement("div");
+          info.className = "track-info";
+
+          const title = document.createElement("b");
+          title.textContent = track.title;
+
+          const channel = document.createElement("small");
+          channel.textContent = track.channel;
+
+          info.append(title, channel);
+          item.append(info);
+
+          item.addEventListener("click", () => playTrack(track));
+          list.appendChild(item);
+        });
+      }
+
+      if (type === "recent") {
+        renderRecent();
+      }
+    });
+  });
+
+  // =====================================
+  // INFO MODAL
+  // =====================================
+
+  $("profileBtn")?.addEventListener("click", () => {
+    $("infoModal")?.classList.add("open");
+  });
+
+  $("closeInfo")?.addEventListener("click", () => {
+    $("infoModal")?.classList.remove("open");
+  });
+
+  $("infoOk")?.addEventListener("click", () => {
+    $("infoModal")?.classList.remove("open");
+  });
+
+  // =====================================
+  // INITIALIZE
+  // =====================================
+
+  renderQueue();
+  renderRecent();
+  renderPlaylists();
+
+  if (status) {
+    status.textContent = "Cari musik favorit kamu.";
   }
-  function openPlayer() {
-    if (!state.current) { alert("Pilih lagu terlebih dahulu."); return; }
-    $("playerOverlay").classList.add("open"); $("playerOverlay").setAttribute("aria-hidden","false");
-  }
-  function closePlayer() { $("playerOverlay").classList.remove("open"); $("playerOverlay").setAttribute("aria-hidden","true"); }
 
-  // Restore theme and safe online history. Local file URLs cannot survive page reload.
-  setTheme(state.theme);
-  state.recent = load("aalxyz_recent", []).filter(t => t.source !== "local" && t.url);
-  renderRecent(); renderLibrary(); renderPlaylists(); renderLocal();
-})();
+  console.log("AALXYZ MUSIC berhasil dimuat.");
+});

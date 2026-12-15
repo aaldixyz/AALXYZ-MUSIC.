@@ -32,7 +32,7 @@ export const handler = async (event) => {
       };
     }
 
-    const popularArtists = [
+    const artists = [
       "Justin Bieber",
       "Alan Walker",
       "Taylor Swift",
@@ -43,10 +43,6 @@ export const handler = async (event) => {
       "Bruno Mars",
       "Drake",
       "Eminem",
-      "Maroon 5",
-      "Imagine Dragons",
-      "Coldplay",
-      "One Direction",
       "Charlie Puth",
       "Shawn Mendes",
       "Dua Lipa",
@@ -55,21 +51,30 @@ export const handler = async (event) => {
       "Post Malone",
       "Sabrina Carpenter",
       "Olivia Rodrigo",
+      "Coldplay",
+      "Imagine Dragons",
+      "Maroon 5",
+      "One Direction",
       "BTS",
       "BLACKPINK"
     ];
 
-    const normalize = (value) =>
+    const clean = value =>
       value.toLowerCase().replace(/[^a-z0-9]/g, "");
 
-    const matchedArtist = popularArtists.find(
-      artist => normalize(artist) === normalize(query)
-    );
+    const normalizedQuery = clean(query);
 
-    // Cari artis secara lebih spesifik
-    const searchQuery = matchedArtist
-      ? `"${matchedArtist}"`
-      : query;
+    // Kenali nama artis meskipun hanya sebagian
+    const matchedArtist = artists.find(artist => {
+      const normalizedArtist = clean(artist);
+
+      return (
+        normalizedArtist.startsWith(normalizedQuery) ||
+        normalizedQuery.startsWith(normalizedArtist)
+      );
+    });
+
+    const searchQuery = matchedArtist || query;
 
     const url = new URL(
       "https://www.googleapis.com/youtube/v3/search"
@@ -80,7 +85,7 @@ export const handler = async (event) => {
       type: "video",
       videoCategoryId: "10",
       order: "relevance",
-      maxResults: "25",
+      maxResults: "50",
       q: searchQuery,
       key: apiKey
     }).toString();
@@ -89,14 +94,9 @@ export const handler = async (event) => {
     const data = await response.json();
 
     if (!response.ok) {
-      return {
-        statusCode: response.status,
-        headers,
-        body: JSON.stringify({
-          success: false,
-          error: data.error?.message || "YouTube API error"
-        })
-      };
+      throw new Error(
+        data.error?.message || "YouTube API error"
+      );
     }
 
     let videos = (data.items || [])
@@ -111,21 +111,29 @@ export const handler = async (event) => {
           item.snippet.thumbnails?.default?.url
       }));
 
-    // Pastikan hasil artis cocok dengan nama artis
     if (matchedArtist) {
       const artistWords = matchedArtist
         .toLowerCase()
         .split(/\s+/);
 
-      videos = videos.filter(video => {
-        const combined = normalize(
-          video.title + " " + video.channel
-        );
+      videos = videos
+        .map(video => {
+          const combined = (
+            video.title + " " + video.channel
+          ).toLowerCase();
 
-        return artistWords.every(word =>
-          combined.includes(normalize(word))
-        );
-      });
+          const matchedWords = artistWords.filter(word =>
+            combined.includes(word)
+          ).length;
+
+          return {
+            ...video,
+            relevance: matchedWords
+          };
+        })
+        .filter(video => video.relevance === artistWords.length)
+        .sort((a, b) => b.relevance - a.relevance)
+        .map(({ relevance, ...video }) => video);
     }
 
     return {
@@ -145,7 +153,7 @@ export const handler = async (event) => {
       headers,
       body: JSON.stringify({
         success: false,
-        error: error.message || "Internal server error"
+        error: error.message
       })
     };
   }
